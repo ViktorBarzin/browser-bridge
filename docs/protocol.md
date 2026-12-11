@@ -1842,71 +1842,11 @@ mint a credential.
 
 Happy path, one command from an agent.
 
-```mermaid
-sequenceDiagram
-    participant A as Agent CLI
-    participant S as Server
-    participant R as Redis
-    participant E as Extension
-    participant T as Tab in Chrome
-
-    Note over E,S: stream already open, heartbeat every 15s
-
-    A->>S: POST /v1/actions (CLI bearer)<br/>type input.click, tab t_4k2p9xqa
-    S->>R: L1 enqueueAction (Lua, ver check)
-    R-->>S: ok, queueDepth 1
-    S-->>A: 201 actionId a_...
-    S->>E: event: action  {actionId, type, params, tab, expiresAt}
-    A->>S: GET /v1/actions/a_... ?wait=25000
-
-    E->>E: handle t_4k2p9xqa -> chromeTabId 4471
-    E->>T: chrome.debugger.attach (Chrome shows its banner)
-    E->>T: cursor overlay + corner marker + tab badge
-    E->>T: Input.dispatchMouseEvent
-    T-->>E: ok
-    E->>S: POST /v1/activity  (kind action, title, origin, owner user)
-    E->>S: POST /v1/results  {actionId, ok true, result}
-    S->>R: L3 completeAction (ver check, ZREM index)
-    S-->>A: 200 state done, ok true, result
-
-    Note over E,T: attachment stays, idle detach after 600s
-```
+![Sequence of one click: the CLI posts the action, the server enqueues it in Redis and sends it over the open stream, the extension attaches the debugger, dispatches the click, posts activity and the result, and the CLI long poll returns it.](diagrams/seq-action.svg)
 
 Reconnect path, worker killed mid-action.
 
-```mermaid
-sequenceDiagram
-    participant A as Agent CLI
-    participant S as Server
-    participant R as Redis
-    participant E as Extension (MV3 worker)
-
-    A->>S: POST /v1/actions
-    S->>R: L1, action in bb:index
-    S->>E: event: action a_...
-    E->>E: starts executing
-    Note over E: Chrome idle-kills the worker<br/>received bytes did not reset the timer
-    E--xS: stream dies, no result posted
-
-    Note over S: bb:live key expires after 90s<br/>status now reports browserLive false
-    Note over E: chrome.alarms bb-wake fires (30s)
-
-    E->>S: GET /v1/stream (Last-Event-ID: 4.118)
-    S->>R: L7 touchLiveness, L4 sweepExpired
-    S-->>E: event: ready {stopEpoch 7, replayCount 1}
-    S-->>E: event: settings (skipped if version already known)
-    S-->>E: event: action a_... {replay true}
-
-    alt within createdAt + timeoutMs + 30000
-        E->>E: actionId not in in-flight set (it died with the worker)
-        E->>S: POST /v1/results
-        S-->>A: 200 done
-    else past the cutoff
-        S->>R: L4 marks expired, PEXPIREAT deadlineAt (TTL not extended)
-        S-->>E: event: cancel {actionId, reason expired}
-        S-->>A: 200 state expired, error.code expired
-    end
-```
+![Replay after a worker death: Chrome kills the worker mid-action, the stream dies, the bb-wake alarm restarts it, the reconnect replays the action; inside the cutoff the extension runs it and posts the result, past the cutoff the server marks it expired and cancels it.](diagrams/seq-replay.svg)
 
 ## 17. Open questions
 

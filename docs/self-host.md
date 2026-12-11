@@ -6,6 +6,8 @@ drive your own Chrome. You need Docker with Compose and Chrome.
 The server runs in token mode: there is no web UI and no sign-in service. You
 hold one owner token. A Chrome pairs with a one-time code that your token mints.
 
+![The server and Redis run on your server machine; the server listens on 127.0.0.1:8080 and reads the owner token from .env. Agents with the CLI and your Chrome reach it directly on that machine, or through an https proxy from other machines.](diagrams/self-host.svg)
+
 ## 1. Start the server
 
 Get the CLI first (any machine where your agents run):
@@ -49,6 +51,8 @@ This writes `~/.config/browser-bridge/server` and `~/.config/browser-bridge/toke
 (mode 0600). Do this on each machine where an agent runs.
 
 ## 3. Pair your Chrome
+
+![Pairing: browser-bridge pair prints a one-time link; paste it into the extension's connect page; the page shows the full origin; Pair redeems the code for a browser key.](diagrams/pairing.svg)
 
 1. Install the extension from the
    [Chrome Web Store](https://chromewebstore.google.com/detail/ieemnanbkklejolafdipiagoldakinkb).

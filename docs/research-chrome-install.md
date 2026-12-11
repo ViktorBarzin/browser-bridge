@@ -404,8 +404,7 @@ User-Agent: Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 That is an ordinary browser fingerprint. No `X-Goog-*`, and no `Accept` header at all. The UA says
 `HeadlessChrome` only because the probe ran headless; a person's Chrome sends `Chrome/153.0.0.0`.
 
-On Cloudflare, the short version, with the long version in `docs/research-cloudflare.md` which
-covers the zone itself. Cloudflare's docs, on the page updated 2026-08-03:
+On Cloudflare, in short. Cloudflare's docs, on the page updated 2026-08-03:
 
 > Bot Fight Mode does not use the Ruleset Engine. It operates outside this phase system and
 > cannot be skipped with custom rules.
@@ -461,18 +460,7 @@ when an install does not happen.
 
 ## What this means for the installer
 
-```mermaid
-flowchart TD
-    A["curl -fsSL https://browser-bridge.viktorbarzin.me/install | sh"] --> B{"uname"}
-    B -->|Linux| C["fetch the CRX id and the key fingerprint"]
-    C --> D["sudo write /etc/opt/chrome/policies/managed/browser-bridge.json"]
-    D --> E["Chrome reads it live, no restart, installs in seconds"]
-    B -->|Darwin| F{"profiles status -type enrollment"}
-    F -->|"MDM or DEP"| G["same forcelist, delivered by the MDM profile"]
-    F -->|"not enrolled"| H["unpack to ~/Library/Application Support/browser-bridge/extension"]
-    H --> I["open chrome://extensions and print the two clicks"]
-    I --> J["the manifest key pins the same 32-char id"]
-```
+![Install routes: the Web Store copy on any OS; Linux installs through a managed policy file; macOS without MDM and Windows load the extension unpacked with two or three clicks; a Mac under MDM gets the same policy from its profile.](diagrams/install-routes.svg)
 
 Concrete asks this research puts on the rest of the build:
 
