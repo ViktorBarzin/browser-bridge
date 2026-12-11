@@ -1,0 +1,110 @@
+{{template "head" "Pair a browser"}}
+{{template "nav" "pair"}}
+<h1>Pair a browser</h1>
+<p class="sub">The fallback road. The usual one is the installer, which opens the Connect page by itself.</p>
+
+<div class="card">
+  <p>Use this when the Connect page did not finish: the tab was closed too early, the extension was reinstalled, or it was loaded unpacked and never opened the page.</p>
+  <p class="meta">At a shell that has a browser-bridge token, run <code>homelab browser bridge pair</code>. It prints a six character code that lasts ten minutes. Type it below, in this Chrome, with the extension installed.</p>
+</div>
+
+<div class="card">
+  <div class="row">
+    <div class="grow">
+      <label class="name" for="code">Pair code</label>
+      <div class="meta">Six characters. Case does not matter.</div>
+      <input id="code" name="code" type="text" inputmode="latin" autocomplete="off"
+             autocapitalize="characters" spellcheck="false" maxlength="8"
+             style="font: 1.35rem ui-monospace, SFMono-Regular, Menlo, monospace;
+                    letter-spacing: .25em; padding: .5rem .6rem; margin-top: .5rem;
+                    width: 8.5em; max-width: 100%; border-radius: 7px;
+                    border: 1px solid var(--line); background: var(--bg); color: var(--fg);">
+    </div>
+    <button id="redeem">Pair</button>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<div class="card">
+  <p><strong>What pairing grants</strong></p>
+  <ul class="grants">
+    <li>An agent can read and drive <strong>every open tab</strong> in this browser, not only tabs it opened itself.</li>
+    <li>Actions run <strong>without per-action approval</strong>. There is no prompt and no denylist.</li>
+    <li>The browser belongs to whoever minted the code, because identity comes from the shell that was already signed in. This browser never says who it belongs to.</li>
+    <li>Stop is in the toolbar popup and on the dashboard. The popup button cuts the connection locally, with no server round trip.</li>
+  </ul>
+</div>
+
+<p class="meta">Extension <code>{{.ExtensionID}}</code>. A different build, loaded unpacked, has a different id: open this page as <code>/pair?ext=&lt;id&gt;</code> from that extension.</p>
+
+<script>
+(function () {
+  var extensionId = {{.ExtensionID}};
+  var input = document.getElementById('code');
+  var button = document.getElementById('redeem');
+  var status = document.getElementById('status');
+
+  function say(text, kind) {
+    status.textContent = text;
+    status.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  function redeem() {
+    var code = input.value.trim().toUpperCase();
+    if (code.length < 4) {
+      say('That is not a pair code yet.', 'bad');
+      return;
+    }
+    button.disabled = true;
+    say('Redeeming…');
+    fetch('/v1/pair/redeem', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        code: code,
+        extensionId: extensionId,
+        label: (navigator.platform || 'Chrome') + ' Chrome'
+      })
+    }).then(function (res) {
+      return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+    }).then(function (out) {
+      if (!out.ok) {
+        var err = (out.body && out.body.error) || {};
+        throw new Error(err.message || 'the server refused the code');
+      }
+      if (!window.chrome || !chrome.runtime || !chrome.runtime.sendMessage) {
+        throw new Error('this page cannot reach the extension, open it in the Chrome that has browser-bridge installed');
+      }
+      // The credential goes straight to the extension and is never stored by
+      // this page. The server will not return it again.
+      chrome.runtime.sendMessage(extensionId, {
+        type: 'browser-bridge/paired',
+        browserId: out.body.browserId,
+        browserKey: out.body.browserKey,
+        owner: out.body.owner,
+        expiresAt: out.body.expiresAt
+      }, function (reply) {
+        if (chrome.runtime.lastError) {
+          say('The code worked but the extension did not answer: ' + chrome.runtime.lastError.message, 'bad');
+          return;
+        }
+        if (reply && reply.ok === false) {
+          say('The extension refused the credential: ' + (reply.reason || 'no reason given'), 'bad');
+          return;
+        }
+        say('Paired to ' + out.body.owner + '. Run homelab browser bridge tabs to check it.', 'good');
+      });
+    }).catch(function (err) {
+      button.disabled = false;
+      say(err.message, 'bad');
+    });
+  }
+
+  button.addEventListener('click', redeem);
+  input.addEventListener('keydown', function (event) {
+    if (event.key === 'Enter') { redeem(); }
+  });
+}());
+</script>
+{{template "foot" .}}

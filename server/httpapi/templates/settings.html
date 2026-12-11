@@ -1,0 +1,86 @@
+{{template "head" "Enrolled browsers"}}
+{{template "nav" "settings"}}
+<h1>Enrolled browsers</h1>
+<p class="sub">Every browser <strong>{{.User}}</strong> has connected. Revoking one cuts it off immediately: its credential stops working on the next request it makes.</p>
+
+{{if not .Browsers}}
+<div class="card">
+  <p>No browsers enrolled yet.</p>
+{{if .StoreURL}}
+  <p class="meta">On Windows, Mac or ChromeOS, add it from the Chrome Web Store. It updates itself and needs no command:</p>
+  <p><a href="{{.StoreURL}}">browser-bridge on the Chrome Web Store</a></p>
+  <p class="meta">On Linux, or for the copy this server signs, run the installer:</p>
+{{else}}
+  <p class="meta">Run the installer on the machine that has Chrome:</p>
+{{end}}
+  <pre class="cmd">{{.InstallCommand}}</pre>
+  <p class="meta">On Windows, in PowerShell:</p>
+  <pre class="cmd">{{.WindowsInstallCommand}}</pre>
+</div>
+{{end}}
+
+{{range .Browsers}}
+<div class="card" data-browser="{{.BrowserID}}">
+  <div class="row">
+    <div class="grow">
+      <div class="name">{{.Label}}
+        {{if .Default}}<span class="pill def">default</span>{{end}}
+        {{if .Live}}<span class="pill live">connected</span>{{else}}<span class="pill">offline</span>{{end}}
+        {{if .Stopped}}<span class="pill stopped">stopped</span>{{end}}
+      </div>
+      <div class="meta">{{if .EverConnected}}Last seen {{end}}{{seen $.Now .}} · enrolled {{at .EnrolledAt}} · expires {{at .ExpiresAt}}</div>
+      <div class="meta"><code>{{.BrowserID}}</code>{{if .ExtVersion}} · extension {{.ExtVersion}}{{end}}{{if gt .QueueDepth 0}} · {{.QueueDepth}} queued{{end}}{{if gt .AttachedTabs 0}} · {{plural .AttachedTabs "tab"}} attached{{end}}</div>
+    </div>
+    {{if not .Default}}<button class="quiet" data-act="default" data-id="{{.BrowserID}}">Make default</button>{{end}}
+    <button class="danger" data-act="revoke" data-id="{{.BrowserID}}">Revoke</button>
+  </div>
+  <div class="status"></div>
+</div>
+{{end}}
+
+<p class="meta">The default browser is the one an agent drives when it names none. An agent overrides it with <code>--browser</code>.</p>
+
+<script>
+(function () {
+  function statusFor(button) {
+    return button.closest('.card').querySelector('.status');
+  }
+  function call(method, path, button, done) {
+    var status = statusFor(button);
+    button.disabled = true;
+    status.className = 'status';
+    status.textContent = 'Working…';
+    fetch(path, { method: method, credentials: 'same-origin' })
+      .then(function (res) {
+        if (!res.ok) {
+          return res.json().then(function (body) {
+            var err = (body && body.error) || {};
+            throw new Error(err.message || ('the server answered ' + res.status));
+          });
+        }
+        done(status);
+      })
+      .catch(function (err) {
+        button.disabled = false;
+        status.className = 'status bad';
+        status.textContent = err.message;
+      });
+  }
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest('button[data-act]');
+    if (!button) { return; }
+    var id = button.getAttribute('data-id');
+    if (button.getAttribute('data-act') === 'revoke') {
+      if (!window.confirm('Revoke this browser? Its credential stops working straight away.')) { return; }
+      call('DELETE', '/v1/ui/browsers/' + encodeURIComponent(id), button, function () {
+        window.location.reload();
+      });
+      return;
+    }
+    call('POST', '/v1/ui/browsers/' + encodeURIComponent(id) + '/default', button, function () {
+      window.location.reload();
+    });
+  });
+}());
+</script>
+{{template "foot" .}}

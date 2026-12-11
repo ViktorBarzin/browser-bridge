@@ -1,0 +1,39 @@
+# A self-hosted browser-bridge server: the server in token mode plus the Redis
+# it keeps its state in. docs/self-host.md walks through it.
+#
+#   browser-bridge server-token          # paste into .env as BB_OWNER_TOKEN
+#   echo BB_BASE_URL=http://localhost:8080 >> .env
+#   docker compose up -d
+#
+# The server listens on 127.0.0.1:8080 only. Put an https proxy in front of it
+# before anything on another machine talks to it: the extension accepts plain
+# http for localhost alone.
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    restart: unless-stopped
+
+  server:
+    image: ghcr.io/viktorbarzin/browser-bridge:${BB_VERSION:-latest}
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment:
+      BB_AUTH_MODE: token
+      BB_OWNER_TOKEN: ${BB_OWNER_TOKEN:?run `browser-bridge server-token` and put the result in .env as BB_OWNER_TOKEN}
+      BB_BASE_URL: ${BB_BASE_URL:?set BB_BASE_URL in .env to the URL your agents and Chrome use, e.g. http://localhost:8080}
+      BB_REDIS_ADDR: redis:6379
+    ports:
+      - "127.0.0.1:${BB_PORT:-8080}:8080"
+    restart: unless-stopped
+
+volumes:
+  redis-data: {}

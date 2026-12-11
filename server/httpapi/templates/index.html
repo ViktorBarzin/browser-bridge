@@ -1,0 +1,331 @@
+{{template "head" "browser-bridge"}}
+{{template "nav" "home"}}
+<h1>browser-bridge</h1>
+<p class="sub">Signed in as <strong>{{.User}}</strong>. An agent drives the Chrome you are sitting at, every tab of it, with no per-action approval. This page is where you watch it and where you stop it.</p>
+
+<h2>Browsers <span class="meta" id="streamstate"></span></h2>
+<div id="browsers">
+{{if not .Snapshot.Browsers}}
+<div class="card">
+  <p>No browsers enrolled yet.</p>
+{{if .StoreURL}}
+  <p class="meta">On Windows, Mac or ChromeOS, add it from the Chrome Web Store. It updates itself and needs no command:</p>
+  <p><a href="{{.StoreURL}}">browser-bridge on the Chrome Web Store</a></p>
+  <p class="meta">On Linux, or for the copy this server signs, run the installer:</p>
+{{else}}
+  <p class="meta">Run this on the machine that has Chrome:</p>
+{{end}}
+  <pre class="cmd">{{.InstallCommand}}</pre>
+  <p class="meta">On Windows, in PowerShell:</p>
+  <pre class="cmd">{{.WindowsInstallCommand}}</pre>
+</div>
+{{end}}
+{{range .Snapshot.Browsers}}
+<div class="card" data-browser-card="{{.BrowserID}}">
+  <div class="row">
+    <div class="grow">
+      <div class="name">{{.Label}}
+        {{if .Default}}<span class="pill def">default</span>{{end}}
+        {{if .Live}}<span class="pill live">connected</span>{{else}}<span class="pill">offline</span>{{end}}
+        {{if .Stopped}}<span class="pill stopped">stopped</span>{{end}}
+      </div>
+      <div class="meta">{{if .EverConnected}}Last seen {{end}}{{seen $.Now .}}{{if gt .QueueDepth 0}} · {{plural .QueueDepth "action"}} queued{{end}}{{if gt .AttachedTabs 0}} · {{plural .AttachedTabs "tab"}} attached{{end}}</div>
+      <div class="meta"><code>{{.BrowserID}}</code>{{if .ExtVersion}} · extension {{.ExtVersion}}{{end}}</div>
+    </div>
+    <button class="stop" data-stop="{{.BrowserID}}">Stop</button>
+  </div>
+  <div class="status"></div>
+</div>
+{{end}}
+</div>
+
+<h2>Agent sessions</h2>
+<p class="meta">Stop cuts every agent on that browser, not one session: the kill switch is per browser. The extension drops its debugger attachments and does not reconnect until someone resumes it from the toolbar popup.</p>
+<div id="sessions">
+{{if not .Snapshot.Sessions}}
+<div class="card"><p class="empty">No agent is running right now.</p></div>
+{{end}}
+{{range .Snapshot.Sessions}}
+<div class="card" data-session="{{.SessionID}}">
+  <div class="row">
+    <div class="grow">
+      <div class="name"><span class="dot" style="background: {{colour .GroupColor}}"></span>{{if .OSUser}}{{.OSUser}}{{else}}an agent{{end}}
+        {{if not .BrowserLive}}<span class="pill">browser offline</span>{{end}}
+      </div>
+      <div class="meta">on {{.BrowserLabel}} · started {{ago $.Now .CreatedAt}} · {{plural .Actions "recent action"}}{{if .CurrentTab}} · tab <code>{{.CurrentTab}}</code>{{end}}</div>
+      <div class="meta"><code>{{.SessionID}}</code> · expires {{at .ExpiresAt}}</div>
+    </div>
+    <button class="stop" data-stop="{{.BrowserID}}">Stop</button>
+  </div>
+  <div class="status"></div>
+</div>
+{{end}}
+</div>
+
+<h2>What it just did</h2>
+<div class="card">
+  <ul class="feed" id="feed">
+  {{if not .Snapshot.Feed}}
+    <li class="empty">Nothing yet. Every action and every tab listing lands here, naming the tab it touched.</li>
+  {{end}}
+  {{range .Snapshot.Feed}}
+    <li>
+      <span class="when" data-at="{{.At}}">{{at .At}}</span>
+      <span class="what">{{if .Type}}{{.Type}}{{else}}{{.Kind}}{{end}}</span>
+      <span class="where">
+        <span class="title">{{if .Title}}{{.Title}}{{else}}no title{{end}}</span>
+        <span class="origin">{{.Origin}}{{.Path}}</span>
+      </span>
+      <span class="tail">
+        {{if .Borrowed}}<span class="pill borrowed">borrowed</span>{{end}}
+        <span class="outcome{{if eq .Outcome "error"}} error{{end}}">{{.Outcome}}{{if .DurationMs}} {{.DurationMs}} ms{{end}}</span>
+      </span>
+    </li>
+  {{end}}
+  </ul>
+</div>
+
+<h2>Connect another browser</h2>
+<div class="card">
+{{if .StoreURL}}
+  <p class="meta">On Windows, Mac or ChromeOS, add it from the Chrome Web Store. It updates itself and needs no command:</p>
+  <p><a href="{{.StoreURL}}">browser-bridge on the Chrome Web Store</a></p>
+  <p class="meta">On Linux, or for the copy this server signs, run the installer:</p>
+{{else}}
+  <p class="meta">On the machine that has Chrome:</p>
+{{end}}
+  <pre class="cmd">{{.InstallCommand}}</pre>
+  <p class="meta">On Windows, in PowerShell:</p>
+  <pre class="cmd">{{.WindowsInstallCommand}}</pre>
+</div>
+
+<script>
+(function () {
+  var feed = document.getElementById('feed');
+  var browsers = document.getElementById('browsers');
+  var sessions = document.getElementById('sessions');
+  var streamState = document.getElementById('streamstate');
+
+  function el(tag, cls, text) {
+    var node = document.createElement(tag);
+    if (cls) { node.className = cls; }
+    if (text !== undefined && text !== null) { node.textContent = String(text); }
+    return node;
+  }
+  function pill(cls, text) { return el('span', 'pill ' + cls, text); }
+
+  // Wall clock in the reader's own timezone. The server renders UTC, because
+  // it does not know where the reader is; this runs on load and rewrites
+  // every timestamp the server wrote, so the first paint and every later
+  // frame read the same.
+  function clock(ms) {
+    var d = new Date(Number(ms));
+    function two(n) { return (n < 10 ? '0' : '') + n; }
+    return two(d.getHours()) + ':' + two(d.getMinutes()) + ':' + two(d.getSeconds());
+  }
+  function localiseExisting() {
+    var stamps = document.querySelectorAll('.when[data-at]');
+    for (var i = 0; i < stamps.length; i++) {
+      stamps[i].textContent = clock(stamps[i].getAttribute('data-at'));
+    }
+  }
+
+  function since(now, ms) {
+    if (!ms) { return 'never'; }
+    var s = Math.max(0, Math.round((now - ms) / 1000));
+    if (s < 60) { return 'just now'; }
+    if (s < 3600) { return count(Math.floor(s / 60), 'minute') + ' ago'; }
+    if (s < 172800) { return count(Math.floor(s / 3600), 'hour') + ' ago'; }
+    return count(Math.floor(s / 86400), 'day') + ' ago';
+  }
+  function count(n, unit) { return n + ' ' + unit + (n === 1 ? '' : 's'); }
+  function stamp(ms) { return ms ? new Date(Number(ms)).toISOString().slice(0, 16).replace('T', ' ') + ' UTC' : 'unknown'; }
+
+  var groupColours = {
+    blue: '#4285f4', cyan: '#12b5cb', green: '#34a853', grey: '#9aa0a6',
+    orange: '#fa903e', pink: '#ff8bcb', purple: '#a142f4', red: '#ea4335',
+    yellow: '#fbbc04'
+  };
+
+  function stopButton(browserId) {
+    var button = el('button', 'stop', 'Stop');
+    button.setAttribute('data-stop', browserId);
+    return button;
+  }
+
+  // What a Stop said, kept per browser so a re-render does not wipe the one
+  // message the reader pressed a button to get. A snapshot arrives every two
+  // seconds, which without this is how long the answer lasts.
+  var notes = {};
+  var noteLifeMs = 30000;
+
+  function note(browserId, text, kind) {
+    notes[browserId] = { text: text, kind: kind, at: Date.now() };
+  }
+  function applyNote(wrap, browserId) {
+    var n = notes[browserId];
+    if (!n) { return; }
+    if (Date.now() - n.at > noteLifeMs) { delete notes[browserId]; return; }
+    var status = wrap.querySelector('.status');
+    status.className = 'status' + (n.kind ? ' ' + n.kind : '');
+    status.textContent = n.text;
+  }
+
+  function card(body, button, browserId) {
+    var wrap = el('div', 'card');
+    var row = el('div', 'row');
+    var grow = el('div', 'grow');
+    for (var i = 0; i < body.length; i++) { grow.appendChild(body[i]); }
+    row.appendChild(grow);
+    if (button) { row.appendChild(button); }
+    wrap.appendChild(row);
+    wrap.appendChild(el('div', 'status'));
+    if (browserId) { applyNote(wrap, browserId); }
+    return wrap;
+  }
+
+  function renderBrowsers(snap) {
+    browsers.textContent = '';
+    if (!snap.browsers.length) {
+      var none = el('div', 'card');
+      none.appendChild(el('p', null, 'No browsers enrolled yet.'));
+      browsers.appendChild(none);
+      return;
+    }
+    snap.browsers.forEach(function (b) {
+      var name = el('div', 'name', b.label + ' ');
+      if (b.default) { name.appendChild(pill('def', 'default')); }
+      name.appendChild(document.createTextNode(' '));
+      name.appendChild(b.live ? pill('live', 'connected') : pill('', 'offline'));
+      if (b.stopped) { name.appendChild(document.createTextNode(' ')); name.appendChild(pill('stopped', 'stopped')); }
+
+      var line = b.everConnected ? 'Last seen ' + since(snap.at, b.lastSeenAt) : 'never connected';
+      if (b.queueDepth > 0) { line += ' · ' + count(b.queueDepth, 'action') + ' queued'; }
+      if (b.attachedTabs > 0) { line += ' · ' + count(b.attachedTabs, 'tab') + ' attached'; }
+
+      var ident = el('div', 'meta');
+      ident.appendChild(el('code', null, b.browserId));
+      if (b.extensionVersion) { ident.appendChild(document.createTextNode(' · extension ' + b.extensionVersion)); }
+
+      var node = card([name, el('div', 'meta', line), ident], stopButton(b.browserId), b.browserId);
+      node.setAttribute('data-browser-card', b.browserId);
+      browsers.appendChild(node);
+    });
+  }
+
+  function renderSessions(snap) {
+    sessions.textContent = '';
+    if (!snap.sessions.length) {
+      var none = el('div', 'card');
+      none.appendChild(el('p', 'empty', 'No agent is running right now.'));
+      sessions.appendChild(none);
+      return;
+    }
+    snap.sessions.forEach(function (s) {
+      var name = el('div', 'name');
+      var dot = el('span', 'dot');
+      dot.style.background = groupColours[s.groupColor] || '#9aa0a6';
+      name.appendChild(dot);
+      name.appendChild(document.createTextNode(s.osUser || 'an agent'));
+      if (!s.browserLive) { name.appendChild(document.createTextNode(' ')); name.appendChild(pill('', 'browser offline')); }
+
+      var line = 'on ' + s.browserLabel + ' · started ' + since(snap.at, s.createdAt) +
+        ' · ' + count(s.actions, 'recent action');
+      if (s.currentTab) { line += ' · tab ' + s.currentTab; }
+
+      var ident = el('div', 'meta');
+      ident.appendChild(el('code', null, s.sessionId));
+      ident.appendChild(document.createTextNode(' · expires ' + stamp(s.expiresAt)));
+
+      var node = card([name, el('div', 'meta', line), ident], stopButton(s.browserId), s.browserId);
+      node.setAttribute('data-session', s.sessionId);
+      sessions.appendChild(node);
+    });
+  }
+
+  function renderFeed(snap) {
+    feed.textContent = '';
+    if (!snap.feed.length) {
+      feed.appendChild(el('li', 'empty', 'Nothing yet. Every action and every tab listing lands here, naming the tab it touched.'));
+      return;
+    }
+    snap.feed.forEach(function (e) {
+      var li = document.createElement('li');
+      li.appendChild(el('span', 'when', clock(e.at)));
+      li.appendChild(el('span', 'what', e.type || e.kind));
+
+      var where = el('span', 'where');
+      where.appendChild(el('span', 'title', e.title || 'no title'));
+      where.appendChild(el('span', 'origin', (e.origin || '') + (e.path || '')));
+      li.appendChild(where);
+
+      var tail = el('span', 'tail');
+      if (e.owner === 'user') { tail.appendChild(pill('borrowed', 'borrowed')); }
+      tail.appendChild(el('span', 'outcome' + (e.outcome === 'error' ? ' error' : ''),
+        (e.outcome || '') + (e.durationMs ? ' ' + e.durationMs + ' ms' : '')));
+      li.appendChild(tail);
+      feed.appendChild(li);
+    });
+  }
+
+  // Stop. No confirmation dialogue: this is the button someone reaches for
+  // when an agent is doing something they did not expect, and it is
+  // recoverable from the toolbar popup.
+  document.addEventListener('click', function (event) {
+    var button = event.target.closest('button[data-stop]');
+    if (!button) { return; }
+    var browserId = button.getAttribute('data-stop');
+    var status = button.closest('.card').querySelector('.status');
+    var show = function (text, kind) {
+      note(browserId, text, kind);
+      status.className = 'status' + (kind ? ' ' + kind : '');
+      status.textContent = text;
+    };
+    button.disabled = true;
+    show('Stopping…');
+    fetch('/v1/ui/control/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({ browserId: browserId })
+    }).then(function (res) {
+      return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+    }).then(function (out) {
+      if (!out.ok) {
+        var err = (out.body && out.body.error) || {};
+        throw new Error(err.message || 'the server refused the stop');
+      }
+      show('Stopped. ' + count(out.body.cancelled, 'action') + ' cancelled. ' +
+        (out.body.browserLive
+          ? 'The extension has torn down its attachments.'
+          : 'The browser is offline, so it will tear down when it next connects.'), 'good');
+      button.disabled = false;
+    }).catch(function (err) {
+      show(err.message, 'bad');
+      button.disabled = false;
+    });
+  });
+
+  localiseExisting();
+
+  var source = new EventSource('/v1/ui/stream');
+  source.addEventListener('snapshot', function (event) {
+    var snap = JSON.parse(event.data);
+    renderBrowsers(snap);
+    renderSessions(snap);
+    renderFeed(snap);
+    streamState.textContent = '';
+  });
+  source.addEventListener('error', function (event) {
+    // Two different errors arrive here: a named error frame carrying a body,
+    // and EventSource's own connection failure, which carries none.
+    if (event.data) {
+      var body = JSON.parse(event.data);
+      streamState.textContent = '· ' + ((body.error && body.error.message) || 'the server hit a problem');
+      return;
+    }
+    streamState.textContent = '· reconnecting';
+  });
+}());
+</script>
+{{template "foot" .}}

@@ -1,0 +1,327 @@
+name: Build and Push
+
+# Off-infra build (ADR-0002). The canonical repo is Forgejo viktor/browser-bridge,
+# which push-mirrors here; this workflow builds on GitHub-hosted runners, pushes
+# the image to GHCR, then signals the Woodpecker deploy pipeline to roll the
+# cluster. The homelab never sees build IO or registry pushes.
+#
+# Commit changes to this file on the FORGEJO side. The mirror is one way, so a
+# commit made on GitHub is overwritten by the next sync.
+#
+# infra/scripts/offinfra-onboard generates the common shape of this file and
+# has not been run for this repo yet. It also creates the GitHub mirror, sets
+# FORGEJO_GIT_TOKEN, SLACK_WEBHOOK and WOODPECKER_TOKEN, and registers the repo
+# in Woodpecker, which is where WOODPECKER_REPO_ID comes from. Three things here
+# are browser-bridge's own and are not in that template: the extension build,
+# the CRX signing step, and the assertion that one version reaches the image,
+# the CRX and the client package together.
+#
+# One secret has to be added by hand, because it comes from Vault rather than
+# from the onboarding script:
+#
+#   gh secret set CRX_SIGNING_KEY < <(vault kv get -field=crx_signing_key secret/browser-bridge)
+#
+# Without it, a master build still produces an image, with no extension inside
+# and a warning in the job summary. A tag build fails, because a release with
+# no CRX is not a release.
+
+on:
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: Runner label. Woodpecker's ci-route sets it (infra ci/route).
+        type: string
+        default: ubuntu-latest
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  # The extension id the signing key derives, pinned here as a third opinion:
+  # the manifest pins the public key, the key signs the CRX, and this line
+  # says which id both of them had better produce. Changing it orphans every
+  # enrolled browser.
+  EXTENSION_ID: hleocpbgnegeofflmfijfanenkmcndai
+  IMAGE_NAME: ghcr.io/viktorbarzin/browser-bridge
+
+jobs:
+  lint-and-test:
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    steps:
+      - uses: actions/checkout@v6
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - name: gofmt
+        run: |
+          unformatted=$(gofmt -l .)
+          if [ -n "$unformatted" ]; then
+            echo "these files are not gofmt clean:"; echo "$unformatted"; exit 1
+          fi
+      - run: go vet ./...
+      # internal/release is in here: it fails when the extension manifest, the
+      # extension package and client.Version stop agreeing.
+      - run: go test ./...
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: extension/yarn.lock
+      - run: yarn install --frozen-lockfile
+        working-directory: extension
+      - run: yarn typecheck
+        working-directory: extension
+      - run: yarn test
+        working-directory: extension
+
+  build:
+    needs: lint-and-test
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    outputs:
+      image_tag: ${{ steps.meta.outputs.sha }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0 # full history + tags so svu sees the last vX.Y.Z
+          fetch-tags: true
+
+      # Auto-semver (svu): tag-only, pushed to CANONICAL Forgejo (GitHub tags
+      # would be wiped by the next mirror sync). Best-effort: never blocks the
+      # build. Skipped when this run is itself a tag.
+      - name: Compute + tag semver (svu)
+        if: ${{ !startsWith(github.ref, 'refs/tags/') }}
+        env:
+          FORGEJO_GIT_TOKEN: ${{ secrets.FORGEJO_GIT_TOKEN }}
+        run: |
+          set +e
+          git config user.email "ci@viktorbarzin.me"
+          git config user.name "browser-bridge-ci"
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          curl -sSL https://github.com/caarlos0/svu/releases/download/v3.4.1/svu_3.4.1_linux_amd64.tar.gz | tar -xz svu
+          CUR=$(./svu current 2>/dev/null)
+          NEXT=$(./svu next 2>/dev/null)
+          echo "svu current=[$CUR] next=[$NEXT]"
+          if [ -n "$NEXT" ] && [ "$NEXT" != "$CUR" ]; then
+            git tag "$NEXT" 2>/dev/null
+            git push "https://viktor:${FORGEJO_GIT_TOKEN}@forgejo.viktorbarzin.me/viktor/browser-bridge.git" "$NEXT" && echo "pushed tag $NEXT to forgejo" || echo "tag push failed (non-blocking)"
+          fi
+          exit 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: extension/yarn.lock
+
+      # One version, decided once. A tag run takes the tag; every other run
+      # takes the extension manifest, which go test has already checked
+      # against client.Version and the package manifest.
+      - id: version
+        name: Decide the version
+        run: |
+          set -eu
+          manifest=$(node -p "require('./extension/manifest.json').version")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            version="${GITHUB_REF_NAME#v}"
+            if [ "$version" != "$manifest" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} and extension/manifest.json ($manifest) disagree. One tag drives the image, the CRX and the verb, so bump the manifest or move the tag."
+              exit 1
+            fi
+          else
+            version="$manifest"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "building version $version"
+
+      - name: Build the extension
+        working-directory: extension
+        run: |
+          yarn install --frozen-lockfile
+          node build.mjs
+
+      # crxpack refuses to sign when the key is not the private half of the
+      # key pinned in manifest.json, when the manifest version is not the
+      # release version, or when the id is not EXTENSION_ID. It then reads its
+      # own output back and checks the signature before exiting.
+      - id: crx
+        name: Sign the extension
+        env:
+          BB_CRX_KEY: ${{ secrets.CRX_SIGNING_KEY }}
+        run: |
+          set -eu
+          if [ -z "${BB_CRX_KEY}" ]; then
+            if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+              echo "::error::CRX_SIGNING_KEY is not set, so this tag cannot produce a signed extension. Set it from Vault: secret/browser-bridge, field crx_signing_key."
+              exit 1
+            fi
+            echo "::warning::CRX_SIGNING_KEY is not set. The image will ship without an extension, so /crx/browser_bridge.crx answers 404 and the install command does nothing."
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          go run ./cmd/crxpack \
+            --dist extension/dist \
+            --out crx \
+            --base-url https://browser-bridge.viktorbarzin.me \
+            --version "${{ steps.version.outputs.version }}" \
+            --expect-id "${EXTENSION_ID}"
+          echo "signed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Keep the artifacts
+        if: steps.crx.outputs.signed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: browser-bridge-extension-${{ steps.version.outputs.version }}
+          path: |
+            crx/browser_bridge.crx
+            crx/update.xml
+          if-no-files-found: error
+
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        run: echo "sha=$(echo ${{ github.sha }} | cut -c1-8)" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          file: Dockerfile
+          push: true
+          platforms: linux/amd64
+          build-args: |
+            VERSION=${{ steps.version.outputs.version }}
+          # Single-manifest images (no provenance/SBOM attestation children) so
+          # registry retention can never orphan index children (ADR-0002).
+          provenance: false
+          # A tag run also names the image by its version, so a self-hoster
+          # can pin one in compose.yaml.
+          tags: |
+            ghcr.io/viktorbarzin/browser-bridge:${{ steps.meta.outputs.sha }}
+            ghcr.io/viktorbarzin/browser-bridge:latest
+            ${{ startsWith(github.ref, 'refs/tags/v') && format('ghcr.io/viktorbarzin/browser-bridge:{0}', github.ref_name) || '' }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Keep the newest ~10 versions on ghcr (latest rides the newest one).
+      - name: ghcr retention (keep 10)
+        uses: actions/delete-package-versions@v5
+        continue-on-error: true
+        with:
+          package-name: browser-bridge
+          package-type: container
+          min-versions-to-keep: 10
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/download-artifact@v4
+        with:
+          name: browser-bridge-extension-${{ needs.build.outputs.version }}
+          path: crx
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: yarn
+          cache-dependency-path: extension/yarn.lock
+
+      # The standalone CLI, for people who run their agents anywhere. Static,
+      # stdlib only, so one cross-compile per platform is the whole build.
+      - name: Build the CLI
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -eu
+          mkdir -p dist
+          for target in linux/amd64 linux/arm64 darwin/amd64 darwin/arm64 windows/amd64 windows/arm64; do
+            os=${target%/*}; arch=${target#*/}
+            ext=""; [ "$os" = windows ] && ext=".exe"
+            CGO_ENABLED=0 GOOS=$os GOARCH=$arch go build -trimpath \
+              -ldflags "-s -w -X main.version=${VERSION}" \
+              -o "dist/browser-bridge-${os}-${arch}${ext}" ./cmd/browser-bridge
+          done
+          cp install-cli.sh dist/install-cli.sh
+          (cd dist && sha256sum * > SHA256SUMS)
+
+      # The Chrome Web Store package: the same build with no key and no
+      # update_url, which the store refuses.
+      - name: Build the store package
+        working-directory: extension
+        run: |
+          yarn install --frozen-lockfile
+          node build.mjs --store
+          (cd dist-store && zip -qr "../../dist/browser-bridge-store-${{ needs.build.outputs.version }}.zip" .)
+
+      - name: Attach the extension and the CLI to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -eu
+          notes="browser-bridge ${GITHUB_REF_NAME}
+
+          CLI: curl -fsSL https://github.com/${GITHUB_REPOSITORY}/releases/latest/download/install-cli.sh | sh
+          or: go install github.com/${GITHUB_REPOSITORY}/cmd/browser-bridge@${GITHUB_REF_NAME}
+
+          Server image: ${IMAGE_NAME}:${GITHUB_REF_NAME} (self-host: docs/self-host.md)
+          Extension: Chrome Web Store id ieemnanbkklejolafdipiagoldakinkb; signed copy id ${EXTENSION_ID}"
+          gh release create "${GITHUB_REF_NAME}" \
+            --title "${GITHUB_REF_NAME}" \
+            --notes "$notes" \
+            crx/browser_bridge.crx crx/update.xml dist/* \
+          || gh release upload "${GITHUB_REF_NAME}" \
+            crx/browser_bridge.crx crx/update.xml dist/* --clobber
+
+  deploy:
+    needs: build
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    steps:
+      - name: Trigger Woodpecker deploy
+        env:
+          REPO_ID: ${{ vars.WOODPECKER_REPO_ID }}
+        run: |
+          if [ -z "${REPO_ID}" ]; then
+            echo "::warning::WOODPECKER_REPO_ID is not set, so nothing was deployed. infra/scripts/offinfra-onboard registers the repo in Woodpecker and prints the id."
+            exit 0
+          fi
+          for attempt in 1 2 3; do
+            STATUS=$(curl -s -o /dev/null -w "%{http_code}" -X POST \
+              "https://ci.viktorbarzin.me/api/repos/${REPO_ID}/pipelines" \
+              -H "Authorization: Bearer ${{ secrets.WOODPECKER_TOKEN }}" \
+              -H "Content-Type: application/json" \
+              -d "{\"branch\":\"master\",\"variables\":{\"IMAGE_TAG\":\"${{ needs.build.outputs.image_tag }}\",\"IMAGE_NAME\":\"${IMAGE_NAME}\"}}")
+            if [ "$STATUS" -ge 200 ] && [ "$STATUS" -lt 300 ]; then
+              echo "Woodpecker deploy triggered (HTTP $STATUS)"; exit 0
+            fi
+            echo "Attempt $attempt failed (HTTP $STATUS), retrying in 30s..."; sleep 30
+          done
+          echo "Failed to trigger Woodpecker deploy after 3 attempts"; exit 1
+
+  notify-failure:
+    needs: [lint-and-test, build, release, deploy]
+    if: failure()
+    runs-on: ${{ inputs.runner || 'ubuntu-latest' }}
+    steps:
+      - name: Slack notify
+        run: |
+          curl -sf -X POST -H 'Content-Type: application/json' \
+            -d "{\"text\":\":rotating_light: browser-bridge off-infra build FAILED: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}\"}" \
+            "${{ secrets.SLACK_WEBHOOK }}" || true

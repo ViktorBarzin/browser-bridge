@@ -1,0 +1,80 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pair browser-bridge</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: #14161a; --muted: #6b6f76; --bg: #fff; --panel: #f6f7f9; --line: #e3e5e8;
+    --stop: #e5484d; --stop-press: #c62a2f; --live: #30a46c; --warn: #f0a202; --agent: #3884ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6e7e9; --muted: #9ba0a6; --bg: #17181a; --panel: #1f2023; --line: #2a2c30; }
+  }
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; font: 14px/1.5 system-ui, -apple-system, Segoe UI, sans-serif;
+    color: var(--fg); background: var(--bg);
+  }
+  main { max-width: 560px; margin: 0 auto; padding: 40px 20px; display: grid; gap: 14px; }
+  h1 { margin: 0; font-size: 20px; font-weight: 650; letter-spacing: -0.01em; }
+  p { margin: 0; }
+  .muted { color: var(--muted); }
+  code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; white-space: nowrap; }
+  label { font-weight: 600; }
+  #link {
+    width: 100%; padding: 10px 12px; border: 1px solid var(--line); border-radius: 8px;
+    background: var(--panel); color: var(--fg); font: 14px ui-monospace, SFMono-Regular, Menlo, monospace;
+  }
+  #link:focus { outline: 2px solid var(--agent); outline-offset: -1px; }
+  .error { color: var(--stop); }
+  .error:empty { display: none; }
+  .confirm {
+    display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 10px;
+    background: var(--panel);
+  }
+  .confirm small { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .06em; }
+  #origin {
+    font: 650 26px/1.25 ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere;
+  }
+  #path { color: var(--muted); font-family: ui-monospace, SFMono-Regular, Menlo, monospace; overflow-wrap: anywhere; }
+  #grant { font-weight: 600; }
+  #warning { padding: 8px 10px; border-left: 3px solid var(--warn); background: var(--bg); }
+  #pair {
+    justify-self: start; padding: 10px 22px; border: 0; border-radius: 8px; font: inherit;
+    font-weight: 650; color: #fff; background: var(--agent); cursor: pointer;
+  }
+  #pair:disabled { opacity: .5; cursor: default; }
+  #message:empty { display: none; }
+  #message.failed { color: var(--stop); }
+  #message.paired { color: var(--live); font-weight: 600; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Pair browser-bridge with a server</h1>
+  <p class="muted">On a machine that can reach your browser-bridge server, run
+    <code>browser-bridge pair</code>. Paste the link it prints here. A code on its own
+    pairs with the server this extension already uses.</p>
+
+  <label for="link">Pairing link</label>
+  <input id="link" type="text" autocomplete="off" spellcheck="false" autofocus
+         placeholder="https://bb.example.com#K7M2QX">
+  <p class="error" id="error"></p>
+
+  <section class="confirm" id="confirm" hidden>
+    <small>This Chrome will pair with</small>
+    <div id="origin"></div>
+    <div id="path" hidden></div>
+    <p id="grant"></p>
+    <p id="warning" hidden></p>
+    <button id="pair" disabled>Pair</button>
+  </section>
+
+  <p id="message"></p>
+</main>
+<script type="module" src="connect.js"></script>
+</body>
+</html>

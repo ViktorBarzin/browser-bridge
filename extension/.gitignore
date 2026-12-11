@@ -1,0 +1,18 @@
+node_modules/
+dist/
+# The Chrome Web Store package, node build.mjs --store.
+dist-store/
+*.zip
+
+# The CRX signing private key. It lives in Vault at secret/browser-bridge,
+# field crx_signing_key, and never in this repo. Its public half is pinned in
+# manifest.json, which is what keeps the extension id stable across an
+# unpacked install and a CRX install.
+*.pem
+crx-signing-key*
+key.pem
+
+# The rig's throwaway TLS cert, generated on first run.
+rig/cert.pem
+rig/key.pem
+rig/*.png

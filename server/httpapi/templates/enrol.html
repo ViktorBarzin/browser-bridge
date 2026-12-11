@@ -1,0 +1,93 @@
+{{template "head" "Connect this browser"}}
+{{template "nav" "enrol"}}
+<h1>Connect this browser</h1>
+<p class="sub">Signed in as <strong>{{.User}}</strong>. This grants an agent access to this Chrome.</p>
+
+<div class="card">
+  <p><strong>What you are granting</strong></p>
+  <ul class="grants">
+    <li>An agent can read and drive <strong>every open tab</strong> in this browser, not only tabs it opened itself.</li>
+    <li>Actions run <strong>without per-action approval</strong>. There is no prompt and no denylist.</li>
+    <li>An agent can see the title and the full URL of every tab.</li>
+    <li>Chrome shows its own "started debugging this browser" banner whenever a tab is driven, and a tab an agent borrows is marked for as long as it holds it.</li>
+    <li><strong>Stop</strong> is in the toolbar popup and on this site. The popup button cuts the connection locally, with no server round trip.</li>
+  </ul>
+</div>
+
+<div class="card">
+  <div class="row">
+    <div class="grow">
+      <div class="name">This Chrome</div>
+      <div class="meta">Extension <code>{{.ExtensionID}}</code></div>
+      {{if gt .AlreadyCount 0}}<div class="meta">You already have {{plural .AlreadyCount "browser"}} enrolled. This adds another.</div>{{end}}
+    </div>
+    <button id="connect">Connect</button>
+  </div>
+  <div class="status" id="status"></div>
+</div>
+
+<p class="meta">Nonce <code>{{.Nonce}}</code>. The extension checks it against the one it generated, which is what stops another page handing it a credential it did not ask for.</p>
+
+<script>
+(function () {
+  var extensionId = {{.ExtensionID}};
+  var nonce = {{.Nonce}};
+  var button = document.getElementById('connect');
+  var status = document.getElementById('status');
+
+  function say(text, kind) {
+    status.textContent = text;
+    status.className = 'status' + (kind ? ' ' + kind : '');
+  }
+
+  button.addEventListener('click', function () {
+    button.disabled = true;
+    say('Minting a credential…');
+    fetch('/v1/enrol', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'same-origin',
+      body: JSON.stringify({
+        extensionId: extensionId,
+        nonce: nonce,
+        label: (navigator.platform || 'Chrome') + ' Chrome'
+      })
+    }).then(function (res) {
+      return res.json().then(function (body) { return { ok: res.ok, body: body }; });
+    }).then(function (out) {
+      if (!out.ok) {
+        var err = (out.body && out.body.error) || {};
+        throw new Error(err.message || 'the server refused the enrolment');
+      }
+      if (!chrome || !chrome.runtime || !chrome.runtime.sendMessage) {
+        throw new Error('this page cannot reach the extension, open it in the Chrome that has browser-bridge installed');
+      }
+      // The credential goes straight to the extension and is never stored by
+      // this page. The server will not return it again.
+      chrome.runtime.sendMessage(extensionId, {
+        type: 'browser-bridge/enrolled',
+        nonce: nonce,
+        browserId: out.body.browserId,
+        browserKey: out.body.browserKey,
+        expiresAt: out.body.expiresAt,
+        isDefault: out.body.default
+      }, function (reply) {
+        if (chrome.runtime.lastError) {
+          say('The credential was minted but the extension did not answer: ' + chrome.runtime.lastError.message, 'bad');
+          return;
+        }
+        if (reply && reply.ok === false) {
+          say('The extension refused the credential: ' + (reply.reason || 'no reason given'), 'bad');
+          return;
+        }
+        say('Connected' + (out.body.default ? ' and set as your default. ' : '. ') +
+          'Next: run homelab browser bridge tabs at a shell, and this browser answers.', 'good');
+      });
+    }).catch(function (err) {
+      button.disabled = false;
+      say(err.message, 'bad');
+    });
+  });
+}());
+</script>
+{{template "foot" .}}

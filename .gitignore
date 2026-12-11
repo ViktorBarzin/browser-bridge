@@ -1,0 +1,21 @@
+/dist/
+/bin/
+node_modules/
+.env
+.worktrees/
+
+# Release artifacts. crxpack writes the signed extension and its update
+# manifest into crx/, which the Dockerfile copies to /srv/crx in the image.
+# They are built, never committed; the directory itself is kept so the COPY
+# has something to find in a fresh clone.
+/crx/*
+!/crx/.gitkeep
+
+# A packed extension is a build output. The one exception is the fixture
+# Chrome itself wrote, which is what tests the reader against real bytes.
+*.crx
+!internal/crx/testdata/*.crx
+
+# The CRX signing key. It lives in Vault at secret/browser-bridge, field
+# crx_signing_key, and nowhere in this repo.
+*.pem

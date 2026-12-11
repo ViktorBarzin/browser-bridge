@@ -1,0 +1,13 @@
+# The image needs the Go sources and crx/. Everything else is noise that
+# would invalidate the build cache on every commit.
+.git
+.github
+.worktrees
+docs
+extension/node_modules
+extension/dist
+extension/rig
+extension/src
+extension/test
+*.md
+*.pem

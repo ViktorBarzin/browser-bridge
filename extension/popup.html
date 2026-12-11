@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>browser-bridge</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --fg: #14161a; --muted: #6b6f76; --bg: #fff; --panel: #f6f7f9; --line: #e3e5e8;
+    --stop: #e5484d; --stop-press: #c62a2f; --live: #30a46c; --warn: #f0a202; --agent: #3884ff;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --fg: #e6e7e9; --muted: #9ba0a6; --bg: #17181a; --panel: #1f2023; --line: #2a2c30; }
+  }
+  * { box-sizing: border-box; }
+  /* .held is display:flex, which beats the user agent's [hidden] rule. */
+  [hidden] { display: none !important; }
+  body {
+    margin: 0; width: 340px; font: 13px/1.45 system-ui, -apple-system, Segoe UI, sans-serif;
+    color: var(--fg); background: var(--bg);
+  }
+  header { display: flex; align-items: baseline; gap: 8px; padding: 12px 14px 6px; }
+  h1 { margin: 0; font-size: 14px; font-weight: 600; letter-spacing: -0.01em; }
+  .ver { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .who { display: flex; align-items: center; gap: 6px; padding: 0 14px 10px; color: var(--muted); }
+  .who b { color: var(--fg); font-weight: 600; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); flex: none; }
+  .dot.live { background: var(--live); }
+  .dot.stopped { background: var(--stop); }
+  .dot.warn { background: var(--warn); }
+
+  .pulse { display: flex; gap: 10px; padding: 10px 14px; background: var(--panel); border-block: 1px solid var(--line); }
+  .pulse .n { font-size: 22px; font-weight: 650; line-height: 1; font-variant-numeric: tabular-nums; }
+  .pulse .unit { color: var(--muted); font-size: 11px; }
+  .pulse .now { margin-left: auto; text-align: right; min-width: 0; }
+  .pulse .now small { display: block; color: var(--muted); font-size: 11px; }
+  .pulse .now span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+  .controls { padding: 12px 14px; display: grid; gap: 8px; }
+  #stop {
+    width: 100%; padding: 13px 10px; border: 0; border-radius: 8px; font: inherit;
+    font-size: 15px; font-weight: 650; letter-spacing: .01em; color: #fff;
+    background: var(--stop); cursor: pointer;
+  }
+  #stop:hover { background: var(--stop-press); }
+  #stop.resume { background: var(--live); }
+  #stop:disabled { opacity: .5; cursor: default; }
+  .held { display: flex; align-items: center; gap: 8px; color: var(--muted); }
+  .held b { color: var(--fg); font-weight: 600; }
+  .held button, .link {
+    margin-left: auto; padding: 5px 9px; border: 1px solid var(--line); border-radius: 6px;
+    background: transparent; color: var(--fg); font: inherit; font-size: 12px; cursor: pointer;
+  }
+  .held button:disabled { opacity: .5; cursor: default; }
+  .held button + button { margin-left: 0; }
+
+  .feed { border-top: 1px solid var(--line); max-height: 260px; overflow-y: auto; }
+  .feed h2 {
+    margin: 0; padding: 9px 14px 5px; font-size: 10px; font-weight: 600; text-transform: uppercase;
+    letter-spacing: .06em; color: var(--muted); position: sticky; top: 0; background: var(--bg);
+  }
+  .entry { padding: 5px 14px 7px; border-top: 1px solid var(--line); }
+  .entry:first-of-type { border-top: 0; }
+  .entry .top { display: flex; align-items: baseline; gap: 6px; }
+  .entry .what { font-weight: 600; }
+  .entry .when { margin-left: auto; color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .entry .tag {
+    font-size: 10px; padding: 1px 5px; border-radius: 4px; background: var(--panel);
+    color: var(--muted); border: 1px solid var(--line);
+  }
+  .entry .tag.user { color: var(--warn); border-color: var(--warn); }
+  .entry .tag.agent { color: var(--agent); border-color: var(--agent); }
+  .entry.error .what { color: var(--stop); }
+  .entry.running .what { color: var(--agent); }
+  .entry .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .entry .where { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+  .empty { padding: 10px 14px 14px; color: var(--muted); }
+  .note { margin: 0; padding: 10px 14px 12px; color: var(--muted); border-top: 1px solid var(--line); }
+  .note:empty { display: none; }
+</style>
+</head>
+<body>
+<header>
+  <h1>browser-bridge</h1>
+  <span class="ver" id="version"></span>
+</header>
+<div class="who">
+  <span class="dot" id="dot"></span>
+  <span id="connection"></span>
+  <b id="identity"></b>
+</div>
+
+<div class="pulse">
+  <div>
+    <div class="n" id="recent">0</div>
+    <div class="unit">actions in the last minute</div>
+  </div>
+  <div class="now">
+    <small>now</small>
+    <span id="current">idle</span>
+  </div>
+</div>
+
+<div class="controls">
+  <button id="stop">Stop</button>
+  <div class="held">
+    <span><b id="attached">0</b> <span id="attachedWord">tabs held</span></span>
+    <button id="detach">Detach all</button>
+  </div>
+  <div class="held" id="reconnectRow" hidden>
+    <span>The stream is not open.</span>
+    <button id="reconnect">Reconnect</button>
+  </div>
+  <div class="held" id="connectRow" hidden>
+    <span>Not enrolled yet.</span>
+    <button id="connect">Connect</button>
+    <button id="pair">Pair with a code</button>
+  </div>
+</div>
+
+<div class="feed">
+  <h2>What it has done</h2>
+  <div id="feed"></div>
+</div>
+<p class="note" id="note"></p>
+<script type="module" src="popup.js"></script>
+</body>
+</html>
