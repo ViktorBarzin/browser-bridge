@@ -59,6 +59,9 @@ RUN mkdir -p /out/crx \
 
 FROM scratch
 
+# GitHub links the ghcr package to the repository this label names.
+LABEL org.opencontainers.image.source="https://github.com/ViktorBarzin/browser-bridge"
+
 # The server makes no outbound TLS calls today. The roots cost 200KB and mean
 # that the first one to be added does not fail with x509: certificate signed
 # by unknown authority.
